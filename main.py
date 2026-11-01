@@ -29,7 +29,7 @@ app.add_middleware(
 COLLEGE_LAT = 23.3538
 COLLEGE_LON = 77.4851
 ALLOWED_RADIUS_METERS = 2000
-CUTOFF_TIME = time(15, 15, 0)
+CUTOFF_TIME = time(16, 15, 0)
 SHEET_ID = "1vWAS67vpNvTmG5ilMwrsHW4_eGnCEdH8EhrvmHjZbZ0"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 os.environ["DEEPFACE_HOME"] = os.getcwd()
