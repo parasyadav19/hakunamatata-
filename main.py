@@ -24,7 +24,7 @@ app.add_middleware(
 # ===== CONFIG =====
 COLLEGE_LAT = 23.3538
 COLLEGE_LON = 77.4851
-ALLOWED_RADIUS_METERS = 1000
+ALLOWED_RADIUS_METERS = 2000
 CUTOFF_TIME = time(14, 15, 0)
 SHEET_ID = "1vWAS67vpNvTmG5ilMwrsHW4_eGnCEdH8EhrvmHjZbZ0"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
