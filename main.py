@@ -1,11 +1,14 @@
+import os
+# Is line ko sabse upar rakhna hai, face_engine se bhi pehle
+os.environ["DEEPFACE_HOME"] = os.getcwd()
+
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-import shutil, os, json, math
+import shutil, json, math
 from db import save_student, mark_attendance_db, init_db, get_db, get_todays_attendance_for_excel
 from face_engine import register_face, recognize_face
 import psycopg.rows
-import os
 from datetime import datetime, time, date
 import pandas as pd
 from apscheduler.schedulers.background import BackgroundScheduler
