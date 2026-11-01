@@ -5,6 +5,7 @@ import shutil, os, json, math
 from db import save_student, mark_attendance_db, init_db, get_db, get_todays_attendance_for_excel
 from face_engine import register_face, recognize_face
 import psycopg.rows
+import os
 from datetime import datetime, time, date
 import pandas as pd
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -28,6 +29,7 @@ ALLOWED_RADIUS_METERS = 2000
 CUTOFF_TIME = time(14, 15, 0)
 SHEET_ID = "1vWAS67vpNvTmG5ilMwrsHW4_eGnCEdH8EhrvmHjZbZ0"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+os.environ["DEEPFACE_HOME"] = os.getcwd()
 
 def calculate_distance(lat1, lon1, lat2, lon2):
     R = 6371000
