@@ -43,8 +43,57 @@ def init_db():
             cur.execute("ALTER TABLE attendance ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;")
             cur.execute("ALTER TABLE attendance ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;")
             cur.execute("ALTER TABLE attendance ADD COLUMN IF NOT EXISTS distance_meters DOUBLE PRECISION;")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS holidays (
+                    date DATE PRIMARY KEY,
+                    reason TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
         conn.commit()
-        print("Tables ready - 1 Day 1 Attendance Locked + Geo Added!")
+        print("Tables ready!")
+    finally:
+        conn.close()
+
+def is_holiday(check_date):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT reason FROM holidays WHERE date = %s", (check_date,))
+            row = cur.fetchone()
+            return row[0] if row else None
+    finally:
+        conn.close()
+
+def add_holiday(holiday_date, reason):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO holidays (date, reason) VALUES (%s, %s)
+                ON CONFLICT (date) DO UPDATE SET reason = EXCLUDED.reason
+            """, (holiday_date, reason))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+def remove_holiday(holiday_date):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM holidays WHERE date = %s", (holiday_date,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+def get_holidays():
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT date, reason FROM holidays ORDER BY date DESC")
+            return cur.fetchall()
     finally:
         conn.close()
 
@@ -52,15 +101,10 @@ def save_student(rollno, name, role, branch, year):
     conn = get_db()
     try:
         with conn.cursor() as cur:
-            # FIX: Pehle check kar already hai kya, warna overwrite ho jayega
             cur.execute("SELECT rollno FROM students WHERE rollno = %s", (rollno,))
             if cur.fetchone():
-                return False  # Already exists
-            
-            cur.execute("""
-                INSERT INTO students (rollno, name, role, branch, year)
-                VALUES (%s, %s, %s, %s, %s)
-            """, (rollno, name, role, branch, year))
+                return False
+            cur.execute("INSERT INTO students (rollno, name, role, branch, year) VALUES (%s, %s, %s, %s, %s)", (rollno, name, role, branch, year))
         conn.commit()
         return True
     finally:
@@ -86,7 +130,7 @@ def get_todays_attendance_for_excel(target_date):
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                SELECT a.rollno, s.name, s.branch, s.year, a.date, a.time, a.status, a.latitude, a.longitude, a.distance_meters
+                SELECT a.rollno, s.name, s.branch, s.year, a.date, a.time, a.status
                 FROM attendance a JOIN students s ON a.rollno = s.rollno
                 WHERE a.date = %s ORDER BY a.time ASC
             """, (target_date,))

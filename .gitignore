@@ -12,7 +12,6 @@ downloads/
 *.zip
 .vscode/
 .env
-
 .env.local
 daily_reports/
 *.xlsx
@@ -28,3 +27,8 @@ encodings/
 face_encodings/
 *.log
 .DS_Store
+
+# Extra for DeepFace + Render
+.deepface/
+face_cache/
+.huggingface/
