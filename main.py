@@ -5,7 +5,7 @@ from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import shutil, json, math, calendar, re
-from db import save_student, mark_attendance_db, init_db, get_db, get_todays_attendance_for_excel, is_holiday, add_holiday, remove_holiday, get_holidays
+from db import save_student, mark_attendance_db, init_db, get_db, is_holiday, add_holiday, remove_holiday, get_holidays
 from face_engine import register_face, recognize_face
 import psycopg.rows
 from datetime import datetime, time, date
@@ -39,18 +39,19 @@ def is_before_cutoff():
     now = datetime.now().time()
     return now <= CUTOFF_TIME, now
 
-# ===== FINAL FIXED MATRIX - NUMERIC SORT + HEADER FIX =====
+# ===== FINAL FIXED MATRIX - NUMERIC SORT =====
 def generate_monthly_matrix(y, m):
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            # 1. DB me O508 -> 0508 ka permanent fix
+            # FIX ORDER: attendance pehle, fir students - warna FK error
             try:
-                cur.execute("UPDATE students SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(TRIM(rollno)) LIKE '%O508%'")
                 cur.execute("UPDATE attendance SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(TRIM(rollno)) LIKE '%O508%'")
+                cur.execute("UPDATE students SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(TRIM(rollno)) LIKE '%O508%'")
                 conn.commit()
-            except:
-                pass
+            except Exception as e:
+                conn.rollback()
+                print(f"Cleanup failed: {e}")
 
             cur.execute("SELECT rollno, name, branch FROM students")
             raw_students = cur.fetchall()
@@ -60,11 +61,9 @@ def generate_monthly_matrix(y, m):
                 roll = str(s['rollno']).strip().upper().replace('O508','0508').replace(' ', '')
                 cleaned.append({'emp_id': roll, 'emp_name': s['name'], 'branch': s['branch']})
 
-            # 2. NUMERIC SORT - 251002, 251008, 251022, 251033...
             def num_key(x):
                 match = re.search(r'(\d+)$', x['emp_id'])
                 return int(match.group(1)) if match else 999999
-            
             students = sorted(cleaned, key=num_key)
 
             cur.execute("SELECT rollno, EXTRACT(DAY FROM date) as day FROM attendance WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
@@ -133,23 +132,17 @@ def do_gsheet_sync():
 
 def auto_export_job():
     today = date.today()
-    if today.weekday()==6: 
-        print("Sunday skip")
-        return
-    if is_holiday(today): 
-        print(f"Holiday skip {is_holiday(today)}")
-        return
+    if today.weekday()==6: return
+    if is_holiday(today): return
     create_monthly_excel_file(today.year, today.month)
     do_gsheet_sync()
-    print("10:16 FINAL LOCKED")
 
 scheduler = BackgroundScheduler()
 scheduler.add_job(auto_export_job, 'cron', hour=10, minute=16)
 scheduler.start()
 
 @app.on_event("startup")
-def startup(): 
-    init_db()
+def startup(): init_db()
 
 @app.post("/register")
 async def register(rollno: str = Form(...), name: str = Form(...), role: str = Form(...), branch: str = Form(...), year: str = Form(...), photo: UploadFile = File(...)):
@@ -230,7 +223,6 @@ def absent_list():
                 m = re.search(r'(\d+)$', x['rollno'])
                 return int(m.group(1)) if m else 999999
             cleaned_sorted = sorted(cleaned, key=num_key)
-            
             cur.execute("SELECT rollno FROM attendance WHERE date = %s", (today,))
             present = {str(r['rollno']).strip().upper().replace('O508','0508') for r in cur.fetchall()}
     finally: conn.close()
@@ -245,10 +237,14 @@ def fix_rollnos():
     conn = get_db()
     try:
         with conn.cursor() as cur:
-            cur.execute("UPDATE students SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508')")
-            cur.execute("UPDATE attendance SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508')")
+            # CRITICAL FIX: attendance FIRST
+            cur.execute("UPDATE attendance SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(TRIM(rollno)) LIKE '%O508%'")
+            cur.execute("UPDATE students SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(TRIM(rollno)) LIKE '%O508%'")
             conn.commit()
             return {"status": "Fixed O508 -> 0508 in students & attendance"}
+    except Exception as e:
+        conn.rollback()
+        return {"error": str(e)}
     finally:
         conn.close()
 

@@ -50,8 +50,29 @@ def init_db():
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # ===== FINAL FK FIX - CASCADE UPDATE =====
+            # Purana FK hatao, naya CASCADE wala lagao
+            try:
+                cur.execute("""
+                    DO $$
+                    BEGIN
+                        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'attendance_rollno_fkey') THEN
+                            ALTER TABLE attendance DROP CONSTRAINT attendance_rollno_fkey;
+                        END IF;
+                    END $$;
+                """)
+                cur.execute("""
+                    ALTER TABLE attendance 
+                    ADD CONSTRAINT attendance_rollno_fkey 
+                    FOREIGN KEY (rollno) REFERENCES students(rollno) 
+                    ON UPDATE CASCADE ON DELETE CASCADE
+                """)
+            except Exception as e:
+                print(f"FK Cascade fix skipped: {e}")
+                conn.rollback()
+
         conn.commit()
-        print("Tables ready!")
+        print("Tables ready! FK CASCADE enabled")
     finally:
         conn.close()
 
