@@ -5,7 +5,7 @@ from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import shutil, json, math, calendar
-from db import save_student, mark_attendance_db, init_db, get_db, get_todays_attendance_for_excel, is_holiday, add_holiday, remove_holiday, get_holidays
+from db import save_student, mark_attendance_db, init_db, get_db, is_holiday, add_holiday, remove_holiday, get_holidays
 from face_engine import register_face, recognize_face
 import psycopg.rows
 from datetime import datetime, time, date
@@ -39,21 +39,45 @@ def is_before_cutoff():
     now = datetime.now().time()
     return now <= CUTOFF_TIME, now
 
-# ===== MONTHLY MATRIX - AUTO MONTH CHANGE + SORTED =====
+# ===== FINAL FIXED MATRIX - ENROLL SEQUENCE + HEADER =====
 def generate_monthly_matrix(y, m):
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            # FIXED: TRIM + UPPER + ASC se hamesha 1,2,3 sequence me ayega
-            cur.execute("SELECT TRIM(UPPER(rollno)) as emp_id, name as emp_name, branch FROM students ORDER BY TRIM(UPPER(rollno)) ASC")
-            students = cur.fetchall()
-            cur.execute("SELECT TRIM(UPPER(rollno)) as rollno, EXTRACT(DAY FROM date) as day FROM attendance WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
-            att = cur.fetchall()
+            cur.execute("SELECT rollno, name, branch FROM students")
+            raw_students = cur.fetchall()
+
+            # 1. Cleanup O508 -> 0508 + trim + upper
+            cleaned = []
+            for s in raw_students:
+                orig = str(s['rollno'])
+                roll = orig.strip().upper().replace('O508','0508').replace(' ', '')
+                cleaned.append({'emp_id': roll, 'emp_name': s['name'], 'branch': s['branch'], 'orig': orig})
+                if roll != orig:
+                    try:
+                        cur.execute("UPDATE students SET rollno=%s WHERE rollno=%s", (roll, orig))
+                    except:
+                        pass
+            try:
+                conn.commit()
+            except:
+                pass
+
+            # 2. Python me final sorting - ye kabhi fail nahi hoga
+            students = sorted(cleaned, key=lambda x: x['emp_id'])
+
+            cur.execute("SELECT rollno, EXTRACT(DAY FROM date) as day FROM attendance WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
+            att_raw = cur.fetchall()
             cur.execute("SELECT EXTRACT(DAY FROM date) as day FROM holidays WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
             holi = cur.fetchall()
-    finally: conn.close()
+    finally:
+        conn.close()
 
-    present_map = {(r['rollno'], int(r['day'])): True for r in att}
+    present_map = {}
+    for r in att_raw:
+        r_roll = str(r['rollno']).strip().upper().replace('O508','0508').replace(' ', '')
+        present_map[(r_roll, int(r['day']))] = True
+
     holi_days = {int(r['day']) for r in holi}
     days_in_month = calendar.monthrange(y, m)[1]
     month_name = calendar.month_name[m]
@@ -67,7 +91,8 @@ def generate_monthly_matrix(y, m):
     rows = []
     rows.append(["Year", f"{y}", "", "Date"] + list(range(1, days_in_month+1)))
     rows.append(["Month", month_name, "", "Type of Day"] + type_of_day)
-    rows.append(["Enroll no.", "students name", "", "Month"] + day_names)
+    # FINAL HEADER - enroll no / students name
+    rows.append(["enroll no", "students Name", "Branch", "Month"] + day_names)
 
     daily_count = [0]*days_in_month
     for stu in students:
@@ -101,18 +126,17 @@ def do_gsheet_sync():
         today = date.today()
         matrix = generate_monthly_matrix(today.year, today.month)
         service.spreadsheets().values().update(spreadsheetId=SHEET_ID, range="Sheet1!A1", valueInputOption="USER_ENTERED", body={"values": matrix}).execute()
-        print(f"GSHEET MONTHLY SYNC OK: {today.month}/{today.year}")
+        print(f"GSHEET SYNC OK: {today.month}/{today.year}")
         return True
     except Exception as e:
         print(f"GSHEET SYNC FAILED: {e}"); return False
 
 def auto_export_job():
     today = date.today()
-    if today.weekday()==6: print("Sunday skip"); return
-    if is_holiday(today): print(f"Holiday skip {is_holiday(today)}"); return
+    if today.weekday()==6: return
+    if is_holiday(today): return
     create_monthly_excel_file(today.year, today.month)
     do_gsheet_sync()
-    print("10:16 FINAL LOCKED")
 
 scheduler = BackgroundScheduler()
 scheduler.add_job(auto_export_job, 'cron', hour=10, minute=16)
@@ -121,18 +145,10 @@ scheduler.start()
 @app.on_event("startup")
 def startup(): 
     init_db()
-    # One time cleanup for O508 typo
-    try:
-        conn = get_db()
-        with conn.cursor() as cur:
-            cur.execute("UPDATE students SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(rollno) LIKE 'O508%'")
-            conn.commit()
-        conn.close()
-    except: pass
 
 @app.post("/register")
 async def register(rollno: str = Form(...), name: str = Form(...), role: str = Form(...), branch: str = Form(...), year: str = Form(...), photo: UploadFile = File(...)):
-    rollno = rollno.strip().upper().replace('O508','0508')
+    rollno = rollno.strip().upper().replace('O508','0508').replace(' ', '')
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
@@ -148,13 +164,13 @@ async def register(rollno: str = Form(...), name: str = Form(...), role: str = F
 
 @app.post("/mark-attendance")
 async def mark_attendance(file: UploadFile = File(...), latitude: float = Form(...), longitude: float = Form(...)):
-    if latitude==0 or longitude==0: return {"status": "Invalid Location", "message": "GPS nahi mila"}
+    if latitude==0 or longitude==0: return {"status": "Invalid Location", "message": "GPS not found"}
     today = date.today()
     if today.weekday()==6: return {"status": "Holiday", "message": "Sunday - College Closed"}
     hr = is_holiday(today)
     if hr: return {"status": "Holiday", "message": f"College Holiday: {hr}"}
     before, curr = is_before_cutoff()
-    if not before: return {"status": "Closed", "message": f"Final Closed after 10:15 AM. Time {curr.strftime('%H:%M:%S')} - Marked Absent"}
+    if not before: return {"status": "Closed", "message": f"Final Closed after 10:15 AM. Time {curr.strftime('%H:%M:%S')}"}
     inside, dist = is_inside_geofence(latitude, longitude)
     if not inside: return {"status": "Out of Range", "message": f"Distance: {int(dist)}m"}
     os.makedirs("temp", exist_ok=True)
@@ -165,7 +181,7 @@ async def mark_attendance(file: UploadFile = File(...), latitude: float = Form(.
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("SELECT * FROM students WHERE TRIM(UPPER(rollno))=%s", (result.strip().upper(),))
+            cur.execute("SELECT * FROM students WHERE TRIM(UPPER(rollno))=%s", (result.strip().upper().replace('O508','0508'),))
             student = cur.fetchone()
     finally: conn.close()
     if not student: return {"error": "Student not in DB"}
@@ -175,67 +191,28 @@ async def mark_attendance(file: UploadFile = File(...), latitude: float = Form(.
     except: pass
     return {"status": "Present", "rollno": result, "name": student['name']}
 
-@app.get("/check-distance")
-async def check_distance(latitude: float, longitude: float):
-    d = calculate_distance(latitude, longitude, COLLEGE_LAT, COLLEGE_LON)
-    return {"distance_meters": int(d), "inside": d <= ALLOWED_RADIUS_METERS}
-
-@app.get("/export-excel")
-def export_excel():
-    today = date.today()
-    fp = create_monthly_excel_file(today.year, today.month)
-    return FileResponse(fp, filename=f"Employee_Attendance_{today.month}_{today.year}.xlsx")
-
-@app.get("/export-excel/{date_str}")
-def export_excel_by_date(date_str: str):
-    try: target = datetime.strptime(date_str, "%Y-%m-%d").date()
-    except: return {"error": "Date YYYY-MM-DD me bhejo"}
-    fp = create_monthly_excel_file(target.year, target.month)
-    return FileResponse(fp, filename=f"Employee_Attendance_{target.month}_{target.year}.xlsx")
-
 @app.get("/absent-list")
 def absent_list():
     today = date.today()
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("SELECT * FROM students ORDER BY TRIM(UPPER(rollno)) ASC")
-            all_students = cur.fetchall()
-            cur.execute("SELECT TRIM(UPPER(rollno)) as rollno FROM attendance WHERE date = %s", (today,))
-            present = {r['rollno'] for r in cur.fetchall()}
+            cur.execute("SELECT rollno, name FROM students")
+            raw = cur.fetchall()
+            cleaned = sorted([{'rollno': str(r['rollno']).strip().upper().replace('O508','0508'), 'name': r['name']} for r in raw], key=lambda x: x['rollno'])
+            cur.execute("SELECT rollno FROM attendance WHERE date = %s", (today,))
+            present = {str(r['rollno']).strip().upper().replace('O508','0508') for r in cur.fetchall()}
     finally: conn.close()
-    absent = [s for s in all_students if s['rollno'].strip().upper() not in present]
-    return {"date": str(today), "total": len(all_students), "present": len(present), "absent": len(absent), "absent_list": absent}
-
-@app.get("/attendance-summary")
-def summary(): return absent_list()
+    absent = [s for s in cleaned if s['rollno'] not in present]
+    return {"date": str(today), "total": len(cleaned), "present": len(present), "absent": len(absent), "absent_list": absent}
 
 @app.get("/sync-gsheet")
 def sync_gsheet():
-    return {"status": "Sheet Updated - Monthly Format"} if do_gsheet_sync() else {"error": "Sync failed"}
-
-@app.post("/admin/mark-holiday")
-def admin_mark_holiday(date_str: str = Form(...), reason: str = Form(...)):
-    try: d = datetime.strptime(date_str, "%Y-%m-%d").date()
-    except: return {"error": "Date YYYY-MM-DD me bhejo"}
-    add_holiday(d, reason); do_gsheet_sync()
-    return {"status": f"{d} Holiday Marked", "reason": reason}
-
-@app.delete("/admin/remove-holiday")
-def admin_remove_holiday(date_str: str):
-    try: d = datetime.strptime(date_str, "%Y-%m-%d").date()
-    except: return {"error": "Date YYYY-MM-DD me bhejo"}
-    removed = remove_holiday(d); do_gsheet_sync()
-    return {"status": "Removed" if removed else "Not found"}
-
-@app.get("/admin/holidays")
-def admin_get_holidays():
-    rows = get_holidays()
-    return {"holidays": [{"date": str(r[0]), "reason": r[1]} for r in rows]}
+    return {"status": "Sheet Updated - enroll no sorted"} if do_gsheet_sync() else {"error": "Sync failed"}
 
 @app.get("/")
 def root():
-    return {"msg": "Smart Attendance Monthly Running", "cutoff": "10:15 AM FINAL", "auto_month_change": "Enabled - Dates/Days/Month auto"}
+    return {"msg": "Smart Attendance Monthly Running - Fixed enroll sorting"}
 
 if __name__ == "__main__":
     import uvicorn
