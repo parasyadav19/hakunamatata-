@@ -67,7 +67,7 @@ def generate_monthly_matrix(y, m):
     rows = []
     rows.append(["Year", f"{y}", "", "Date"] + list(range(1, days_in_month+1)))
     rows.append(["Month", month_name, "", "Type of Day"] + type_of_day)
-    rows.append(["Emp. ID", "Employee Name", "", "Month"] + day_names)
+    rows.append(["Enroll no.", "students name", "", "Month"] + day_names)
 
     daily_count = [0]*days_in_month
     for stu in students:
