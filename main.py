@@ -39,14 +39,15 @@ def is_before_cutoff():
     now = datetime.now().time()
     return now <= CUTOFF_TIME, now
 
-# ===== MONTHLY MATRIX - AUTO MONTH CHANGE =====
+# ===== MONTHLY MATRIX - AUTO MONTH CHANGE + SORTED =====
 def generate_monthly_matrix(y, m):
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("SELECT rollno as emp_id, name as emp_name, branch FROM students ORDER BY rollno")
+            # FIXED: TRIM + UPPER + ASC se hamesha 1,2,3 sequence me ayega
+            cur.execute("SELECT TRIM(UPPER(rollno)) as emp_id, name as emp_name, branch FROM students ORDER BY TRIM(UPPER(rollno)) ASC")
             students = cur.fetchall()
-            cur.execute("SELECT rollno, EXTRACT(DAY FROM date) as day FROM attendance WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
+            cur.execute("SELECT TRIM(UPPER(rollno)) as rollno, EXTRACT(DAY FROM date) as day FROM attendance WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
             att = cur.fetchall()
             cur.execute("SELECT EXTRACT(DAY FROM date) as day FROM holidays WHERE EXTRACT(YEAR FROM date)=%s AND EXTRACT(MONTH FROM date)=%s", (y, m))
             holi = cur.fetchall()
@@ -118,14 +119,24 @@ scheduler.add_job(auto_export_job, 'cron', hour=10, minute=16)
 scheduler.start()
 
 @app.on_event("startup")
-def startup(): init_db()
+def startup(): 
+    init_db()
+    # One time cleanup for O508 typo
+    try:
+        conn = get_db()
+        with conn.cursor() as cur:
+            cur.execute("UPDATE students SET rollno = REPLACE(UPPER(TRIM(rollno)), 'O508', '0508') WHERE UPPER(rollno) LIKE 'O508%'")
+            conn.commit()
+        conn.close()
+    except: pass
 
 @app.post("/register")
 async def register(rollno: str = Form(...), name: str = Form(...), role: str = Form(...), branch: str = Form(...), year: str = Form(...), photo: UploadFile = File(...)):
+    rollno = rollno.strip().upper().replace('O508','0508')
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("SELECT rollno FROM students WHERE rollno=%s", (rollno,))
+            cur.execute("SELECT rollno FROM students WHERE TRIM(UPPER(rollno))=%s", (rollno,))
             if cur.fetchone(): return {"error": f"Already Registered! {rollno}"}
     finally: conn.close()
     os.makedirs("temp", exist_ok=True)
@@ -154,7 +165,7 @@ async def mark_attendance(file: UploadFile = File(...), latitude: float = Form(.
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("SELECT * FROM students WHERE rollno=%s", (result,))
+            cur.execute("SELECT * FROM students WHERE TRIM(UPPER(rollno))=%s", (result.strip().upper(),))
             student = cur.fetchone()
     finally: conn.close()
     if not student: return {"error": "Student not in DB"}
@@ -188,12 +199,12 @@ def absent_list():
     conn = get_db()
     try:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("SELECT * FROM students ORDER BY rollno")
+            cur.execute("SELECT * FROM students ORDER BY TRIM(UPPER(rollno)) ASC")
             all_students = cur.fetchall()
-            cur.execute("SELECT rollno FROM attendance WHERE date = %s", (today,))
+            cur.execute("SELECT TRIM(UPPER(rollno)) as rollno FROM attendance WHERE date = %s", (today,))
             present = {r['rollno'] for r in cur.fetchall()}
     finally: conn.close()
-    absent = [s for s in all_students if s['rollno'] not in present]
+    absent = [s for s in all_students if s['rollno'].strip().upper() not in present]
     return {"date": str(today), "total": len(all_students), "present": len(present), "absent": len(absent), "absent_list": absent}
 
 @app.get("/attendance-summary")
