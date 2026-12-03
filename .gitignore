@@ -32,3 +32,5 @@ face_encodings/
 .deepface/
 face_cache/
 .huggingface/
+data/
+*.pkl
