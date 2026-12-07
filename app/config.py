@@ -14,8 +14,8 @@ load_dotenv()
 os.environ.setdefault("DEEPFACE_HOME", str(DATA_DIR / ".deepface"))
 
 # College location. Set these in .env to change the location without editing code.
-COLLEGE_LAT = float(os.getenv("COLLEGE_LAT", "23.3538"))
-COLLEGE_LON = float(os.getenv("COLLEGE_LON", "77.4851"))
+COLLEGE_LAT = float(os.getenv("COLLEGE_LAT"))
+COLLEGE_LON = float(os.getenv("COLLEGE_LON"))
 ALLOWED_RADIUS_METERS = float(os.getenv("ALLOWED_RADIUS_METERS", "20"))
 CUTOFF_TIME = time(10, 15, 0)
 
